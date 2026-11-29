@@ -478,7 +478,7 @@ const Predict = {
 };
 
 // ============ التخزين المحلي (IndexedDB) ============
-const TABLES = ['Staff', 'Halaqat', 'Students', 'Entries', 'Exams', 'Waitlist'];
+const TABLES = ['Staff', 'Halaqat', 'Students', 'Entries', 'Exams', 'Waitlist', 'Payments'];
 const Store = {
   db: null,
   mem: {},
@@ -487,7 +487,7 @@ const Store = {
   outbox: new Map(), // key "Table:id" -> {t,id,updatedAt,error}
   open() {
     return new Promise((resolve, reject) => {
-      const req = indexedDB.open('hbkh_quran', 1);
+      const req = indexedDB.open('jisr', 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         TABLES.forEach((t) => { if (!db.objectStoreNames.contains(t)) db.createObjectStore(t, { keyPath: 'id' }); });
@@ -879,12 +879,20 @@ function render() {
     window.scrollTo(0, 0);
     return;
   }
+  if (APP.config.role === 'accountant') {
+    APP.route = ['/account', '/sync'].includes(path) ? path : '/fees';
+    document.documentElement.classList.toggle('wide', APP.route === '/fees');
+    ({ '/account': viewAccount, '/sync': viewSync, '/fees': viewFees })[APP.route](params);
+    window.scrollTo(0, 0);
+    return;
+  }
   APP.route = path;
-  document.documentElement.classList.toggle('wide', ['/admin', '/dash', '/reports', '/exams', '/settings'].includes(path));
+  document.documentElement.classList.toggle('wide', ['/admin', '/dash', '/reports', '/exams', '/settings', '/fees'].includes(path));
   const views = {
     '/agenda': viewAgenda, '/recite': viewRecite, '/nextday': viewNextDay, '/students': viewStudents,
     '/student': viewStudent, '/sync': viewSync, '/admin': viewAdmin,
-    '/dash': viewDash, '/reports': viewReports, '/exams': viewExams, '/settings': viewSettings, '/account': viewAccount
+    '/dash': viewDash, '/reports': viewReports, '/exams': viewExams, '/settings': viewSettings, '/account': viewAccount,
+    '/fees': viewFees
   };
   if (path === '/agenda' && APP.config.role === 'supervisor') { go('/dash'); return; }
   (views[path] || viewAgenda)(params);
@@ -913,13 +921,16 @@ function nav(active) {
     return '<nav class="nav" aria-label="التنقل الرئيسي"><div class="nav-in">' + items.map(([p, l, ic]) => '<a href="#' + p + '" class="' + (active === p ? 'on' : '') + '"' + (active === p ? ' aria-current="page"' : '') + '>' + ic + l + '</a>').join('') + '</div></nav>';
   }
   if (role === 'sheikh') items = [['/agenda', 'الأجندة', ICON.cal, draftN], ['/students', 'الطلاب', ICON.users, 0]];
+  else if (role === 'accountant') items = [['/fees', 'الرسوم', ICON.report, 0]];
   else {
     items = [['/dash', 'اللوحة', ICON.dash, 0]];
     if (role === 'director') items.push(['/agenda', 'الأجندة', ICON.cal, 0]);
-    items.push(['/reports', 'التقارير', ICON.report, 0], ['/exams', 'الاختبارات', ICON.exam, 0], ['/admin', 'الإدارة', ICON.admin, 0]);
+    items.push(['/reports', 'التقارير', ICON.report, 0]);
+    if (role === 'director') items.push(['/fees', 'الرسوم', ICON.report, 0]);
+    items.push(['/exams', 'الاختبارات', ICON.exam, 0], ['/admin', 'الإدارة', ICON.admin, 0]);
   }
   items.push(['/sync', 'المزامنة', ICON.sync, Sync.pendingCount()]);
-  if (role === 'sheikh') items.push(['/account', 'الحساب', ICON.admin, 0]);
+  if (role === 'sheikh' || role === 'accountant') items.push(['/account', 'الحساب', ICON.admin, 0]);
   return '<nav class="nav" aria-label="التنقل الرئيسي"><div class="nav-in">' + items.map(([p, l, ic, b]) =>
     '<a href="#' + p + '" class="' + (active === p ? 'on' : '') + '"' + (active === p ? ' aria-current="page"' : '') + '>' + ic + l + (b ? '<span class="badge">' + b + '</span>' : '') + '</a>').join('') + '</div></nav>';
 }
@@ -1469,7 +1480,7 @@ function viewSync() {
   const nameOf = (o) => {
     const r = Store.mem[o.t].get(o.id) || {};
     if (o.t === 'Entries') { const s = Store.get('Students', r.studentId); return (s ? s.name : 'طالب') + ' · ' + (isAssignment(r) ? 'واجب ' : '') + (r.date ? dayLabel(r.date) : ''); }
-    return ({ Staff: 'شيخ: ', Halaqat: 'حلقة: ', Students: 'طالب: ', Exams: 'اختبار', Waitlist: 'انتظار: ' }[o.t] || '') + (r.name || r.title || '');
+    return ({ Staff: 'شيخ: ', Halaqat: 'حلقة: ', Students: 'طالب: ', Exams: 'اختبار', Waitlist: 'انتظار: ', Payments: 'دفعة: ' }[o.t] || '') + (o.t === 'Payments' ? ((Store.mem.Students.get(r.studentId) || {}).name || '') + ' ' + money(r.amount) : (r.name || r.title || ''));
   };
   const s = Q.settings(), c = APP.config;
   const roleName = roleLabelOf(c.role);
@@ -1501,14 +1512,14 @@ function viewAdmin(p) {
   mount(header('الإدارة', (Q.settings().section === 'girls' ? 'قسم البنات' : 'قسم البنين') + ' · ' + (Q.settings().batch || '')) +
     '<main class="pg">' + tabs + (!canEdit ? '<div class="banner info">صلاحية المشرف: عرض فقط.</div>' : '') + body + '</main>' + nav('/admin'));
 }
-const roleLabel = (r) => (r === 'supervisor' ? 'مشرف' : r === 'viewer' ? 'مشرف عام (اطلاع)' : 'شيخ / معلمة');
+const roleLabel = (r) => (r === 'supervisor' ? 'مشرف' : r === 'viewer' ? 'مشرف عام (اطلاع)' : r === 'accountant' ? 'محاسب' : 'شيخ / معلمة');
 function adminStaff(canEdit) {
   const list = Store.all('Staff').sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
   const hc = (id) => Store.all('Halaqat').filter((h) => h.sheikhId === id).length;
   const st = APP.ui.syncStatus || {};
   return (canEdit ? '<div class="row" style="gap:8px"><button class="btn grow" data-act="staffNew">' + ICON.plus + 'إضافة شيخ أو مشرف</button><button class="btn sec" data-act="syncStatus">آخر مزامنة</button></div>' : '') +
     (list.length ? '<div class="card scroll-x"><table class="tbl"><thead><tr><th>الاسم</th><th>الصلاحية</th><th>الحلقات</th><th>آخر مزامنة</th><th></th></tr></thead><tbody>' + list.map((s) =>
-      '<tr><td><b>' + esc(s.name) + '</b>' + (String(s.active) === '0' ? ' <span class="pill t-bad">موقوف</span>' : '') + (num(s.hasPass) ? ' <span class="pill t-ok" title="له كلمة مرور">🔒</span>' : '') + '<div class="small mono">' + esc(s.phone || '') + '</div></td><td>' + roleLabel(s.role) + '</td><td>' + (s.role === 'supervisor' || s.role === 'viewer' ? '—' : hc(s.id)) + '</td><td class="small">' + (st[s.id] ? timeLabel(st[s.id]) : st[s.id] === null ? 'لم يزامن' : '—') + '</td><td>' +
+      '<tr><td><b>' + esc(s.name) + '</b>' + (String(s.active) === '0' ? ' <span class="pill t-bad">موقوف</span>' : '') + (num(s.hasPass) ? ' <span class="pill t-ok" title="له كلمة مرور">🔒</span>' : '') + '<div class="small mono">' + esc(s.phone || '') + '</div></td><td>' + roleLabel(s.role) + '</td><td>' + (s.role === 'supervisor' || s.role === 'viewer' || s.role === 'accountant' ? '—' : hc(s.id)) + '</td><td class="small">' + (st[s.id] ? timeLabel(st[s.id]) : st[s.id] === null ? 'لم يزامن' : '—') + '</td><td>' +
       (canEdit ? '<div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm" data-act="issueLink" data-id="' + esc(s.id) + '">رابط التفعيل</button><button class="btn sec sm" data-act="staffEdit" data-id="' + esc(s.id) + '">تعديل</button></div>' : '') + '</td></tr>').join('') + '</tbody></table></div>'
       : '<div class="card empty">لا يوجد مشايخ بعد. ابدأ بإضافة الشيخ، ثم الحلقة، ثم الطلاب.</div>');
 }
@@ -1538,7 +1549,7 @@ function staffForm(s = {}) {
   modal('<div class="h1">' + (s.id ? 'تعديل' : 'إضافة شيخ أو مشرف') + '</div><form id="mf" class="card" style="box-shadow:none;padding:0">' +
     '<label class="fld">الاسم<input class="inp" name="name" required maxlength="80" value="' + esc(s.name || '') + '"></label>' +
     '<label class="fld">رقم الجوال<input class="inp" name="phone" inputmode="tel" maxlength="20" value="' + esc(s.phone || '') + '"></label>' +
-    '<label class="fld">الصلاحية<select class="inp" name="role">' + opt('sheikh', 'شيخ / معلمة (تسجيل التسميع)', s.role) + opt('supervisor', 'مشرف (رصد الاختبارات)', s.role) + opt('viewer', 'مشرف عام (اطلاع على ملخص القسم فقط)', s.role) + '</select></label>' +
+    '<label class="fld">الصلاحية<select class="inp" name="role">' + opt('sheikh', 'شيخ / معلمة (تسجيل التسميع)', s.role) + opt('supervisor', 'مشرف (رصد الاختبارات)', s.role) + opt('viewer', 'مشرف عام (اطلاع على ملخص القسم فقط)', s.role) + opt('accountant', 'محاسب (الرسوم والدفعات فقط)', s.role) + '</select></label>' +
     (s.id && num(s.hasPass) ? '<button type="button" class="btn danger sm" data-act="resetPw" data-id="' + esc(s.id) + '" data-k="staffId">إزالة كلمة المرور (عند نسيانها)</button>' : '') +
     (s.id ? '<label class="fld">الحالة<select class="inp" name="active">' + opt('1', 'نشط', String(s.active) === '0' ? '0' : '1') + opt('0', 'موقوف (يُبطل رمزه فوراً)', String(s.active) === '0' ? '0' : '1') + '</select></label>' : '') +
     '<div class="row"><button class="btn grow" type="submit">حفظ</button><button class="btn sec" type="button" data-act="closeModal">إلغاء</button></div></form>', (m) => {
@@ -1550,7 +1561,7 @@ function staffForm(s = {}) {
   });
 }
 function halaqaForm(h = {}) {
-  const sheikhs = Store.all('Staff').filter((s) => s.role !== 'supervisor' && s.role !== 'viewer');
+  const sheikhs = Store.all('Staff').filter((s) => s.role !== 'supervisor' && s.role !== 'viewer' && s.role !== 'accountant');
   if (!sheikhs.length) { toast('أضف شيخاً أولاً'); return; }
   modal('<div class="h1">' + (h.id ? 'تعديل الحلقة' : 'إضافة حلقة') + '</div><form id="mf" class="card" style="box-shadow:none;padding:0">' +
     '<label class="fld">اسم الحلقة<input class="inp" name="name" required maxlength="80" value="' + esc(h.name || '') + '"></label>' +
@@ -1577,13 +1588,19 @@ function studentForm(s = {}) {
     '<div class="grid2"><label class="fld">اسم ولي الأمر<input class="inp" name="guardianName" maxlength="80" value="' + esc(s.guardianName || '') + '"></label>' +
     '<label class="fld">هاتف ولي الأمر<input class="inp" name="guardianPhone" inputmode="tel" maxlength="20" value="' + esc(s.guardianPhone || '') + '"></label></div>' +
     '<label class="fld">المستوى والمرحلة<select class="inp" name="stageId">' + stageOpts(s.stageId || 'naba') + '</select></label>' +
+    '<div class="grid3"><label class="fld">طريقة الدفع<select class="inp" name="feePlan">' + opt('', 'بلا رسوم', s.feePlan || '') + Object.keys(FEE_PLANS).map((k) => opt(k, FEE_PLANS[k], s.feePlan)).join('') + '</select></label>' +
+    '<label class="fld">المبلغ (' + esc(currency()) + ')<input class="inp" name="feeAmount" type="number" min="0" step="any" inputmode="decimal" value="' + esc(s.feeAmount || '') + '"></label>' +
+    '<label class="fld">بداية الاحتساب<input class="inp" name="feeStart" type="date" value="' + esc(s.feeStart || todayISO()) + '"></label></div>' +
+    '<div class="small">شهري: المبلغ لكل شهر. فصلي: لكل فصل (تُحدَّد الفصول في الإعدادات). بالحصة: لكل حصة حضرها.</div>' +
     (s.id && num(s.hasParentPass) ? '<button type="button" class="btn danger sm" data-act="resetPw" data-id="' + esc(s.id) + '" data-k="studentId">إزالة كلمة مرور ولي الأمر (عند نسيانها)</button>' : '') +
     (s.id ? '<label class="fld">الحالة<select class="inp" name="status">' + opt('active', 'منتظم', s.status || 'active') + opt('left', 'انسحب من المركز', s.status) + '</select></label><div class="small">نقل الطالب لحلقة أخرى ينقل معه كامل سجلاته.</div>' : '') +
     '<div class="row"><button class="btn grow" type="submit">حفظ</button><button class="btn sec" type="button" data-act="closeModal">إلغاء</button></div></form>', (m) => {
     m.querySelector('#mf').onsubmit = async (ev) => {
       ev.preventDefault(); const f = ev.target;
       const stg = stageById(f.stageId.value);
-      await Store.save('Students', Object.assign({}, s, { id: s.id || uid('st'), name: f.name.value.trim(), dob: f.dob.value, halaqaId: f.halaqaId.value, guardianName: f.guardianName.value.trim(), guardianPhone: f.guardianPhone.value.trim(), stageId: stg.id, levelId: stg.level, status: f.status ? f.status.value : 'active', deleted: 0 }));
+      const feePlan = FEE_PLANS[f.feePlan.value] ? f.feePlan.value : '';
+      if (feePlan && !(num(f.feeAmount.value) > 0)) { toast('اكتب مبلغ الرسوم أو اختر «بلا رسوم»'); return; }
+      await Store.save('Students', Object.assign({}, s, { feePlan, feeAmount: feePlan ? num(f.feeAmount.value) : 0, feeStart: feePlan ? (f.feeStart.value || todayISO()) : '', id: s.id || uid('st'), name: f.name.value.trim(), dob: f.dob.value, halaqaId: f.halaqaId.value, guardianName: f.guardianName.value.trim(), guardianPhone: f.guardianPhone.value.trim(), stageId: stg.id, levelId: stg.level, status: f.status ? f.status.value : 'active', deleted: 0 }));
       closeModal(); toast('تم الحفظ'); render();
     };
   });
@@ -2026,6 +2043,109 @@ function printCertificate(examId) {
 }
 
 // ============ الإعدادات ============
+// ============ الرسوم والاشتراكات (جسر) ============
+const FEE_PLANS = { monthly: 'شهري', term: 'فصلي', session: 'بالحصة' };
+const currency = () => Q.settings().currency || 'ر.ق';
+const money = (v) => (Math.round(num(v) * 100) / 100).toLocaleString('ar-QA') + ' ' + currency();
+// رقم دولي لرابط واتساب: 8 أرقام = رقم قطري، فيُضاف 974
+function waNumber(phone) {
+  let d = String(phone || '').replace(/[^\d]/g, '').replace(/^00/, '');
+  if (d.length === 8) d = '974' + d;
+  return d.length >= 10 ? d : '';
+}
+// المستحق يأتي من الخادم (يحسب الحصص والفصول)، والمدفوع من الدفعات المحلية حتى تظهر الدفعة الجديدة فوراً دون اتصال
+function feeRows() {
+  const srv = {}; ((Store.meta.feeDue || {}).list || []).forEach((f) => { srv[f.studentId] = f; });
+  const paid = {}, last = {};
+  Store.all('Payments').forEach((p) => { paid[p.studentId] = num(paid[p.studentId]) + num(p.amount); if (!last[p.studentId] || p.date > last[p.studentId]) last[p.studentId] = p.date; });
+  return Store.all('Students').filter((x) => x.status !== 'left' && FEE_PLANS[x.feePlan]).map((x) => {
+    const f = srv[x.id];
+    const due = f ? num(f.due) : null;
+    return { st: x, plan: x.feePlan, amount: num(x.feeAmount), due, paid: num(paid[x.id]), balance: due === null ? null : Math.round((due - num(paid[x.id])) * 100) / 100, lastPaid: last[x.id] || '' };
+  }).sort((a, b) => num(b.balance) - num(a.balance) || String(a.st.name).localeCompare(String(b.st.name), 'ar'));
+}
+async function loadFees(force) {
+  const m = Store.meta.feeDue;
+  if (!navigator.onLine || APP.ui.feeLoading || (!force && m && Date.now() - m.at < 10 * 60000)) return;
+  APP.ui.feeLoading = true;
+  try {
+    const r = await Api.call('fees');
+    await Store.setMeta('feeDue', { at: Date.now(), list: r.fees || [] });
+  } catch (e) { toast(apiMsg(e.code || e.message)); }
+  APP.ui.feeLoading = false;
+  if (APP.route === '/fees') viewFees();
+}
+function viewFees() {
+  const role = APP.config.role;
+  if (role !== 'director' && role !== 'accountant') { go('/agenda'); return; }
+  const rows = feeRows(), flt = APP.ui.feeFlt || 'late', q = normName(APP.ui.feeQ || '');
+  const m = Store.meta.feeDue;
+  const late = rows.filter((r) => r.balance > 0);
+  const shown = rows.filter((r) => (flt === 'all' || (flt === 'late' ? r.balance > 0 : r.balance !== null && r.balance <= 0)) && (!q || normName(r.st.name).includes(q)));
+  const totLate = late.reduce((a, r) => a + r.balance, 0);
+  const month = todayISO().slice(0, 7);
+  const paidMonth = Store.all('Payments').filter((p) => String(p.date).slice(0, 7) === month).reduce((a, p) => a + num(p.amount), 0);
+  const noPlan = Store.all('Students').filter((x) => x.status !== 'left' && !FEE_PLANS[x.feePlan]).length;
+  mount(header('الرسوم والاشتراكات', m ? 'آخر حساب: ' + timeLabel(m.at) : 'يحتاج اتصالاً لحساب المستحق') + '<main class="pg">' +
+    '<div class="grid3">' + [['المتأخرون', late.length], ['مجموع المتأخر', money(totLate)], ['المحصَّل هذا الشهر', money(paidMonth)]].map(([l, v]) =>
+      '<div class="card" style="align-items:center;padding:12px 6px;gap:2px"><span class="small">' + l + '</span><b style="font-size:18px;color:var(--navy)">' + esc(v) + '</b></div>').join('') + '</div>' +
+    (noPlan && role === 'director' ? '<div class="banner info">' + noPlan + ' طالباً بلا رسوم محددة. حدّدها من «الإدارة ← الطلاب ← تعديل».</div>' : '') +
+    '<div class="row" style="gap:8px;flex-wrap:wrap">' + [['late', 'المتأخرون'], ['paid', 'المسدّدون'], ['all', 'الكل']].map(([k, l]) => '<button class="seg pillish ' + (flt === k ? 'on' : '') + '" data-act="feeFlt" data-v="' + k + '">' + l + '</button>').join('') +
+    '<input class="inp grow" id="feeQ" placeholder="بحث باسم الطالب" value="' + esc(APP.ui.feeQ || '') + '" style="min-width:140px">' +
+    '<button class="btn sec sm" data-act="feeRefresh"' + (APP.ui.feeLoading ? ' disabled' : '') + '>' + ICON.sync + 'إعادة الحساب</button></div>' +
+    (shown.length ? '<div class="card scroll-x"><table class="tbl"><thead><tr><th>الطالب</th><th>الطريقة</th><th>المستحق</th><th>المدفوع</th><th>المتبقي</th><th></th></tr></thead><tbody>' + shown.map((r) =>
+      '<tr><td><b>' + esc(r.st.name) + '</b><div class="small">' + esc(r.st.guardianName || '') + (r.lastPaid ? ' · آخر دفعة ' + esc(r.lastPaid) : '') + '</div></td>' +
+      '<td class="small">' + esc(FEE_PLANS[r.plan]) + '<div>' + esc(money(r.amount)) + '</div></td>' +
+      '<td>' + (r.due === null ? '—' : esc(money(r.due))) + '</td><td>' + esc(money(r.paid)) + '</td>' +
+      '<td>' + (r.balance === null ? '—' : r.balance > 0 ? '<span class="pill t-bad">' + esc(money(r.balance)) + '</span>' : '<span class="pill t-ok">' + (r.balance < 0 ? 'مقدَّم ' + esc(money(-r.balance)) : 'مسدَّد') + '</span>') + '</td>' +
+      '<td><div class="row" style="gap:6px;justify-content:flex-end"><button class="btn sm" data-act="feePay" data-id="' + esc(r.st.id) + '">تسجيل دفعة</button>' +
+      (r.balance > 0 && waNumber(r.st.guardianPhone) ? '<button class="btn sec sm" data-act="feeWa" data-id="' + esc(r.st.id) + '">واتساب</button>' : '') +
+      '<button class="btn sec sm" data-act="feeHist" data-id="' + esc(r.st.id) + '">السجل</button></div></td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="card empty">' + (rows.length ? 'لا يوجد طلاب في هذا التصنيف.' : 'لم تُحدَّد رسوم لأي طالب بعد.') + '</div>') +
+    '<div class="small">المستحق يُحسب على الخادم: شهري لكل شهر بدأ، وفصلي لكل فصل بدأ، وبالحصة لكل حصة حضرها الطالب. الدفعة المسجَّلة تظهر فوراً وتُرسل في المزامنة.</div>' +
+    '</main>' + nav('/fees'));
+  const qi = $('#feeQ'); if (qi) qi.oninput = () => { APP.ui.feeQ = qi.value; const pos = qi.selectionStart; viewFees(); const n = $('#feeQ'); n.focus(); n.setSelectionRange(pos, pos); };
+  loadFees(false);
+}
+function feePayForm(studentId, p = {}) {
+  const st = Store.get('Students', studentId); if (!st) return;
+  const r = feeRows().find((x) => x.st.id === studentId) || {};
+  const sugg = p.id ? num(p.amount) : r.balance > 0 ? r.balance : num(st.feeAmount);
+  modal('<div class="h1">' + (p.id ? 'تعديل دفعة' : 'تسجيل دفعة') + '</div><div class="sub">' + esc(st.name) + (r.balance > 0 ? ' · المتبقي ' + esc(money(r.balance)) : '') + '</div><form id="mf" class="card" style="box-shadow:none;padding:0">' +
+    '<div class="grid2"><label class="fld">المبلغ (' + esc(currency()) + ')<input class="inp" name="amount" type="number" min="0.01" step="any" inputmode="decimal" required value="' + esc(sugg || '') + '"></label>' +
+    '<label class="fld">تاريخ الدفع<input class="inp" name="date" type="date" required value="' + esc(p.date || todayISO()) + '"></label></div>' +
+    '<div class="grid2"><label class="fld">طريقة الدفع<select class="inp" name="method">' + opt('cash', 'نقداً', p.method || 'cash') + opt('transfer', 'تحويل بنكي', p.method) + opt('card', 'بطاقة', p.method) + '</select></label>' +
+    '<label class="fld">عن فترة (اختياري)<input class="inp" name="period" maxlength="40" placeholder="' + (st.feePlan === 'monthly' ? todayISO().slice(0, 7) : st.feePlan === 'term' ? 'الفصل الأول' : '8 حصص') + '" value="' + esc(p.period || '') + '"></label></div>' +
+    '<label class="fld">ملاحظة<input class="inp" name="note" maxlength="200" value="' + esc(p.note || '') + '"></label>' +
+    '<div class="row"><button class="btn grow" type="submit">حفظ</button>' + (p.id ? '<button class="btn danger" type="button" id="payDel">حذف</button>' : '') + '<button class="btn sec" type="button" data-act="closeModal">إلغاء</button></div></form>', (mm) => {
+    mm.querySelector('#mf').onsubmit = async (ev) => {
+      ev.preventDefault(); const f = ev.target;
+      if (!(num(f.amount.value) > 0)) { toast('اكتب المبلغ'); return; }
+      await Store.save('Payments', Object.assign({}, p, { id: p.id || uid('pay'), studentId, amount: num(f.amount.value), date: f.date.value, method: f.method.value, period: f.period.value.trim(), note: f.note.value.trim(), deleted: 0 }));
+      closeModal(); toast('سُجّلت الدفعة'); render();
+    };
+    const del = mm.querySelector('#payDel');
+    if (del) del.onclick = async () => { if (!confirm('حذف هذه الدفعة؟')) return; await Store.save('Payments', Object.assign({}, p, { deleted: 1 })); Store.mem.Payments.delete(p.id); closeModal(); toast('حُذفت الدفعة'); render(); };
+  });
+}
+function feeHistory(studentId) {
+  const st = Store.get('Students', studentId); if (!st) return;
+  const list = Store.all('Payments').filter((p) => p.studentId === studentId).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const ML = { cash: 'نقداً', transfer: 'تحويل', card: 'بطاقة' };
+  modal('<div class="h1">سجل الدفعات</div><div class="sub">' + esc(st.name) + ' · ' + esc(FEE_PLANS[st.feePlan] || 'بلا رسوم') + (num(st.feeAmount) ? ' · ' + esc(money(st.feeAmount)) : '') + '</div>' +
+    (list.length ? '<div class="card" style="box-shadow:none;padding:0;gap:0">' + list.map((p) => '<div class="kv"><div style="display:flex;flex-direction:column"><b>' + esc(money(p.amount)) + '</b><span class="small">' + esc(p.date + ' · ' + (ML[p.method] || '') + (p.period ? ' · ' + p.period : '') + (p.note ? ' · ' + p.note : '')) + '</span></div><button class="btn sec sm" data-act="feeEditPay" data-id="' + esc(p.id) + '">تعديل</button></div>').join('') + '</div>' : '<div class="card empty">لا توجد دفعات.</div>') +
+    '<div class="row"><button class="btn grow" data-act="feePay" data-id="' + esc(studentId) + '">تسجيل دفعة</button><button class="btn sec" data-act="closeModal">إغلاق</button></div>');
+}
+// رسالة واتساب جاهزة: تُفتح في واتساب ويضغط المرسل «إرسال» (الإرسال التلقائي يحتاج خدمة مدفوعة)
+function feeWhatsApp(studentId) {
+  const r = feeRows().find((x) => x.st.id === studentId); if (!r) return;
+  const s = Q.settings(), n = waNumber(r.st.guardianPhone);
+  if (!n) { toast('رقم ولي الأمر غير صالح للواتساب'); return; }
+  const msg = 'السلام عليكم ' + (r.st.guardianName || 'ولي الأمر الكريم') + '،\nنودّ تذكيركم بأن رسوم الطالب ' + r.st.name + ' المتبقية: ' + money(r.balance) + '.\n' +
+    (s.centerPhone ? 'للاستفسار: ' + s.centerPhone + '\n' : '') + 'مع الشكر،\n' + (s.centerName || 'إدارة المركز');
+  window.open('https://wa.me/' + n + '?text=' + encodeURIComponent(msg), '_blank', 'noopener');
+}
+
 function viewSettings() {
   if (!isDirector()) { go('/agenda'); return; }
   const s = Q.settings();
@@ -2036,6 +2156,13 @@ function viewSettings() {
     '<label class="fld">الغياب بدون عذر في المعدل<select class="inp" name="absentPolicy">' + opt('exclude', 'لا يُحتسب', s.absentPolicy) + opt('include', 'يُحتسب 0%', s.absentPolicy) + '</select></label></div>' +
     '<label class="fld">العطل الرسمية (سطر لكل عطلة)<textarea class="inp mono" name="holidays" id="holBox" style="direction:rtl;min-height:110px" placeholder="2026-12-18 اليوم الوطني&#10;2027-03-20 إلى 2027-03-24 عيد الفطر">' + esc(s.holidays || '') + '</textarea></label><div class="small" id="holMsg" role="status"></div>' +
     '<button class="btn" type="submit">حفظ الإعدادات</button><div class="small">تحتاج اتصالاً بالإنترنت، وتصل للمشايخ في مزامنتهم التالية.</div></form>' +
+    '<form class="card" id="feeSetForm"><span class="h2">الرسوم</span>' +
+    '<div class="grid3"><label class="fld">العملة<input class="inp" name="currency" maxlength="10" value="' + esc(s.currency || 'ر.ق') + '"></label>' +
+    '<label class="fld">تذكير أولياء الأمور<select class="inp" name="feeReminders">' + opt('on', 'مفعّل', s.feeReminders || 'on') + opt('off', 'متوقف', s.feeReminders) + '</select></label>' +
+    '<label class="fld">التذكير كل (يوم)<input class="inp" name="feeRemindDays" type="number" min="1" max="60" value="' + esc(s.feeRemindDays || 7) + '"></label></div>' +
+    '<label class="fld">رقم واتساب المركز (يظهر في رسائل التذكير)<input class="inp" name="centerPhone" inputmode="tel" maxlength="20" value="' + esc(s.centerPhone || '') + '"></label>' +
+    '<label class="fld">الفصول الدراسية (للدفع الفصلي، سطر لكل فصل)<textarea class="inp mono" name="terms" style="direction:rtl;min-height:80px" placeholder="2026-09-01 إلى 2026-12-31 الفصل الأول&#10;2027-01-05 إلى 2027-03-30 الفصل الثاني">' + esc(s.terms || '') + '</textarea></label>' +
+    '<button class="btn" type="submit">حفظ إعدادات الرسوم</button></form>' +
     filesCard() +
     '<div class="card"><span class="h2">نسخة احتياطية</span><div class="sub">تنزيل كل بيانات القسم من هذا الجهاز في ملف واحد (JSON). البيانات الأصلية محفوظة في Google Sheets أيضاً.</div><button class="btn sec" data-act="backup">تنزيل النسخة الاحتياطية</button></div>' +
     '<div class="card" style="border:1px solid #F3B4AE"><span class="h2">أرشفة الدفعة</span><div class="sub" style="line-height:1.8">عند انتهاء الدفعة: تُقفل هذه الدفعة فلا يقبل الخادم أي تعديل، وتبقى للاطلاع. ثم أنشئ ملف Google Sheets جديداً للدفعة القادمة (setup) وفعّل التطبيق برابطه.</div>' +
@@ -2046,6 +2173,12 @@ function viewSettings() {
     const hp = parseHolidays(f.holidays.value);
     if (hp.bad.length) { toast('صيغة غير صحيحة: ' + hp.bad[0], 5000); return; }
     await pushSettings({ centerName: f.centerName.value.trim(), targetGoal: String(clamp(num(f.targetGoal.value, 95), 50, 100)), absentPolicy: f.absentPolicy.value, holidays: f.holidays.value.trim() }, 'حُفظت الإعدادات');
+  };
+  $('#feeSetForm').onsubmit = async (ev) => {
+    ev.preventDefault(); const f = ev.target;
+    const bad = f.terms.value.split(/\n+/).map((x) => x.trim()).filter((x) => x && !/^\d{4}-\d{2}-\d{2}/.test(x));
+    if (bad.length) { toast('سطر فصل غير مفهوم: ' + bad[0], 5000); return; }
+    await pushSettings({ currency: f.currency.value.trim() || 'ر.ق', feeReminders: f.feeReminders.value, feeRemindDays: String(clamp(num(f.feeRemindDays.value, 7), 1, 60)), centerPhone: f.centerPhone.value.trim(), terms: f.terms.value.trim() }, 'حُفظت إعدادات الرسوم');
   };
   const hb = $('#holBox'), hm = $('#holMsg');
   const holPrev = () => { const r = parseHolidays(hb.value), n = Object.keys(r.map).length; hm.style.color = r.bad.length ? 'var(--bad)' : 'var(--muted)'; hm.textContent = r.bad.length ? 'سطر غير مفهوم: «' + r.bad[0] + '». الصيغة: 2026-12-18 الاسم، أو 2027-03-20 إلى 2027-03-24 الاسم' : n ? n + ' يوم عطلة. لا يُتوقع فيها واجب ولا تُرسل تذكيرات.' : 'الجمعة والسبت عطلة دائماً. أضف هنا الأعياد والعطل الرسمية.'; };
@@ -2077,7 +2210,7 @@ async function pushSettings(obj, okMsg) {
 }
 
 // ============ صفحة ولي الأمر (للعرض فقط، دون تفعيل الجهاز) ============
-const PARENT_KEY = 'hbkh_parent_v1';
+const PARENT_KEY = 'jisr_parent_v1';
 const Parent = {
   list() { try { return JSON.parse(localStorage.getItem(PARENT_KEY) || '[]'); } catch (e) { return []; } },
   save(l) { try { localStorage.setItem(PARENT_KEY, JSON.stringify(l)); } catch (e) { /* التخزين ممتلئ أو مقفل */ } },
@@ -2117,6 +2250,7 @@ async function parentRefresh(i) {
   if (APP.route === '/parent') viewParent();
 }
 
+const pMoney = (v, d) => (Math.round(num(v) * 100) / 100).toLocaleString('ar-QA') + ' ' + ((d && d.settings && d.settings.currency) || 'ر.ق');
 function viewParent() {
   APP.route = '/parent';
   document.documentElement.classList.remove('wide');
@@ -2164,6 +2298,9 @@ function viewParent() {
         '<div class="card" style="align-items:center;padding:12px 6px;gap:2px"><span class="small">' + l2 + '</span><b style="font-size:22px;color:var(--navy)">' + v + '</b></div>').join('') + '</div>' +
       (chartPts.length ? '<section class="card"><span class="h2">التقدم في آخر 4 أسابيع</span>' + hbars(wk.map((w) => ({ label: w.label, value: w.v })), num((d.settings || {}).targetGoal, 95)) + '</section>' : '') +
       '<section class="card"><div class="between"><span class="h2">رحلة الحفظ</span><span class="small">من سورة الناس إلى البقرة</span></div><div class="bar" style="height:12px"><i style="width:' + Math.round((pages / TOTAL_PAGES) * 100) + '%;background:var(--gold)"></i></div><div class="between sub"><span>حفظ نحو <b>' + pages + '</b> صفحة</span><span>' + Math.round((pages / TOTAL_PAGES) * 100) + '% من المصحف</span></div></section>' +
+      (d.fees && d.fees.plan ? '<section class="card"><div class="between"><span class="h2">الرسوم</span>' + (d.fees.balance > 0 ? '<span class="pill t-bad">متبقٍّ ' + esc(pMoney(d.fees.balance, d)) + '</span>' : '<span class="pill t-ok">مسدَّدة ✓</span>') + '</div>' +
+        '<div class="kv"><span>طريقة الدفع</span><b>' + esc(d.fees.planName || '') + ' · ' + esc(pMoney(d.fees.amount, d)) + '</b></div><div class="kv"><span>المستحق حتى اليوم</span><b>' + esc(pMoney(d.fees.due, d)) + '</b></div><div class="kv"><span>المدفوع</span><b>' + esc(pMoney(d.fees.paid, d)) + '</b></div>' +
+        ((d.fees.payments || []).length ? '<div class="small">آخر دفعة: ' + esc(d.fees.payments[0].date) + ' · ' + esc(pMoney(d.fees.payments[0].amount, d)) + '</div>' : '') + '</section>' : '') +
       ((d.exams || []).length ? '<section class="card" style="gap:0"><span class="h2" style="margin-bottom:6px">الاختبارات</span>' + d.exams.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((e) => '<div class="kv"><div style="display:flex;flex-direction:column"><b style="font-size:14px">' + esc(e.title) + '</b><span class="small">' + esc((e.range ? orText(e.range) + ' · ' : '') + (e.date || '')) + '</span></div>' +
         (e.status === 'tested' ? '<span class="pill t-' + gradeOf(num(e.score)).tone + '">' + num(e.score) + ' · ' + gradeOf(num(e.score)).name + '</span>' : '<span class="pill t-' + (e.status === 'not_tested' ? 'bad' : 'info') + '">' + (e.status === 'not_tested' ? 'لم يختبر' : 'مجدول') + '</span>') + '</div>').join('') + '</section>' : '') +
       '<div class="small" style="text-align:center">آخر تحديث: ' + timeLabel(c.at) + ' · هذه الصفحة للاطلاع فقط</div>' +
@@ -2185,7 +2322,7 @@ function viewParent() {
 // دعوة تثبيت صفحة ولي الأمر على الشاشة الرئيسية
 function parentInstallCard(l) {
   if (ENV.standalone()) return '';
-  let dismissed = false; try { dismissed = !!localStorage.getItem('hbkh_parent_install_off'); } catch (e) { /* لا شيء */ }
+  let dismissed = false; try { dismissed = !!localStorage.getItem('jisr_parent_install_off'); } catch (e) { /* لا شيء */ }
   if (dismissed) return '';
   if (ENV.ios) {
     return '<div class="card" style="border:2px solid var(--sky);gap:8px"><div class="row" style="align-items:flex-start">' + ICON.share + '<b style="line-height:1.6">ثبّت الصفحة على الشاشة الرئيسية لتفتحها بضغطة واحدة</b></div>' +
@@ -2419,7 +2556,7 @@ async function activateViewer(cfg, p, name, pw) {
 // الخادم يتحقق من كلمة المرور عند الدخول على جهاز جديد (ويعطي «جلسة»)، والجهاز يحفظ بصمة محلية
 // (PBKDF2) ليُقفل التطبيق ويفتحه دون إنترنت.
 const LOCK_AFTER_MS = 10 * 60 * 1000;
-const PARENT_LOCK_KEY = 'hbkh_parent_lock';
+const PARENT_LOCK_KEY = 'jisr_parent_lock';
 const Lock = {
   async derive(pw, salt) {
     const enc = new TextEncoder();
@@ -2578,7 +2715,7 @@ async function reauth(cfg, label) {
   return true;
 }
 
-function roleLabelOf(r) { return { director: 'المدير', supervisor: 'مشرف', sheikh: 'شيخ / معلمة', viewer: 'مشرف عام (اطلاع)' }[r] || r; }
+function roleLabelOf(r) { return { director: 'المدير', supervisor: 'مشرف', sheikh: 'شيخ / معلمة', viewer: 'مشرف عام (اطلاع)', accountant: 'محاسب' }[r] || r; }
 
 // ============ صفحة الحساب: كلمة المرور، الإشعارات، الدليل ============
 function viewAccount() {
@@ -2589,7 +2726,8 @@ function viewAccount() {
     director: 'ملخص يومي الساعة 7 مساءً: عدد من سُمِّع، والمعدل، والحلقات المتأخرة في المزامنة، والغياب المتكرر.',
     supervisor: 'ملخص يومي الساعة 7 مساءً لحال القسم.',
     sheikh: 'تذكير الساعة 7 مساءً إذا بقي طلاب لم يُسمَّعوا أو واجبات للغد لم تُعتمد.',
-    viewer: 'ملخص يومي الساعة 7 مساءً لكل قسم مضاف.'
+    viewer: 'ملخص يومي الساعة 7 مساءً لكل قسم مضاف.',
+    accountant: 'تنبيه يومي الساعة 5 مساءً بعدد المتأخرين في الرسوم ومجموع المتأخر.'
   }[c.role];
   mount(header('الحساب', viewer ? 'المشرف العام' : (s.section === 'girls' ? 'قسم البنات' : 'قسم البنين') + ' · ' + (s.batch || ''), { noSync: viewer }) + '<main class="pg">' +
     '<div class="card" style="gap:0"><div class="kv"><span>الاسم</span><b>' + esc(c.name || roleLabelOf(c.role)) + '</b></div><div class="kv"><span>الصلاحية</span><b>' + roleLabelOf(c.role) + '</b></div>' +
@@ -2614,7 +2752,7 @@ function pushControls() {
 
 // ============ إشعارات الجوال (Web Push) ============
 // الخادم يرسل إشعاراً فارغاً يوقظ عامل الخدمة، فيجلب الرسالة من «صندوق» الاشتراك ويعرضها.
-const PUSH_KEY = 'hbkh_push_v1';
+const PUSH_KEY = 'jisr_push_v1';
 const Push = {
   supported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && (location.protocol === 'https:' || location.hostname === 'localhost'); },
   blocked() { return 'Notification' in window && Notification.permission === 'denied'; },
@@ -2821,6 +2959,12 @@ const ACTIONS = {
   // الإدارة
   adTab: (d) => { APP.ui.adTab = d.v; render(); },
   staffNew: () => staffForm(),
+  feeFlt: (d) => { APP.ui.feeFlt = d.v; viewFees(); },
+  feeRefresh: () => loadFees(true).then(() => toast('حُدّث الحساب')),
+  feePay: (d) => { closeModal(); feePayForm(d.id); },
+  feeEditPay: (d) => { const p = Store.get('Payments', d.id); if (p) { closeModal(); feePayForm(p.studentId, p); } },
+  feeHist: (d) => feeHistory(d.id),
+  feeWa: (d) => feeWhatsApp(d.id),
   staffEdit: (d) => staffForm(Store.get('Staff', d.id)),
   halNew: () => halaqaForm(),
   halEdit: (d) => halaqaForm(Store.get('Halaqat', d.id)),
@@ -2877,7 +3021,7 @@ const ACTIONS = {
     try { await navigator.clipboard.writeText(link); toast('نُسخ الرابط. أكمل الخطوة 2', 4000); }
     catch (e) { modal('<div class="h1">انسخ الرابط</div><textarea class="inp mono" readonly style="min-height:110px">' + esc(link) + '</textarea><button class="btn block" data-act="closeModal">تم</button>', (m) => { const t = m.querySelector('textarea'); t.focus(); t.select(); }); }
   },
-  pInstallOff: () => { try { localStorage.setItem('hbkh_parent_install_off', '1'); } catch (e) { /* لا شيء */ } render(); },
+  pInstallOff: () => { try { localStorage.setItem('jisr_parent_install_off', '1'); } catch (e) { /* لا شيء */ } render(); },
   pAddChild: () => {
     modal('<div class="h1">إضافة رابط آخر</div><div class="sub">انسخ رابط ولي الأمر من رسالة المركز، ثم الصقه هنا.</div><button class="btn block" data-act="pasteJoin">لصق الرابط</button><input class="inp mono" id="pBox" placeholder="https://…#p=…" autocomplete="off" autocapitalize="off"><button class="btn sec block" data-act="closeModal">إلغاء</button>',
       (m) => { const b = m.querySelector('#pBox'); b.addEventListener('input', () => addParentFromText(b.value)); });
